@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lights Out</title>
+<style>
+  :root {
+    --bg: #f6f1e7; --fg: #2b2118; --muted: #6f6355; --card: #fffaf1; --line: #d8ccb8;
+    --light: #f0d9b5; --dark: #b58863; --accent: #2f6f4f; --bad: #c62828; --bad-soft: rgba(198,40,40,.16);
+    --good-soft: rgba(47,111,79,.18); --hi: #e0a526;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1714; --fg: #efe6d8; --muted: #a8998a; --card: #25201b; --line: #3d342c;
+      --light: #c9b18f; --dark: #8a6646; --accent: #6cc59a; --bad: #ff5a5a; --bad-soft: rgba(255,90,90,.2);
+      --good-soft: rgba(108,197,154,.2); --hi: #f2c14e; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.8rem; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  label { font-weight: 600; }
+  select, button, input[type=number] { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .45; cursor: default; }
+  .stats { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-weight: 600; flex-wrap: wrap; }
+  .actions { margin-top: 14px; }
+  #msg { margin-top: 14px; padding: 12px 14px; border-radius: 10px; min-height: 48px; border: 1px solid var(--line);
+    background: var(--card); }
+  #msg.bad { border-color: var(--bad); }
+  #msg.win { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .help { color: var(--muted); font-size: .9rem; margin-top: 18px; }
+  .square { position: relative; width: 100%; aspect-ratio: 1; }
+  #board { display: grid; gap: 6px; width: 100%; height: 100%; padding: 6px; border-radius: 12px; background: #1d1a17; }
+  .cell { border-radius: 10px; cursor: pointer; background: #3a342d; position: relative; transition: background .15s, box-shadow .15s; }
+  .cell.on { background: #ffd54a; box-shadow: 0 0 18px rgba(255,213,74,.7); }
+  .cell.press::after { content: ""; position: absolute; inset: 32%; border-radius: 50%; border: 3px solid #4fc3f7; }
+  .cell.flash { outline: 3px solid #4fc3f7; }
+</style>
+</head>
+<body>
+<main>
+  <h1>💡 Lights Out</h1>
+  <p class="sub">Turn off every light. Pressing a light toggles it and its four neighbours (up, down, left, right).</p>
+  <div class="card row">
+    <label for="n">Grid size:</label>
+    <select id="n"></select>
+    <button class="primary" id="new">New puzzle</button>
+  </div>
+  <div style="height:16px"></div>
+  <div class="stats"><span id="count"></span><span id="status"></span></div>
+  <div class="square"><div id="board"></div></div>
+  <div id="msg"></div>
+  <div class="actions row">
+    <button id="undo">Undo</button>
+    <button id="reset">Restart</button>
+    <button id="hint">💡 Hint</button>
+    <button id="show">Show solution</button>
+  </div>
+  <p class="help">Order does not matter, and pressing the same light twice cancels out — so every puzzle is really a question of
+    <i>which</i> lights to press. The solver writes the puzzle as a system of equations modulo 2 (one per light) and solves it with
+    Gaussian elimination, then picks the solution with the fewest presses. Blue rings mark the lights to press.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+for (let n = 3; n <= 7; n++) $("n").add(new Option(`${n} × ${n}`, n, n === 5, n === 5));
+let N = 5, lights = [], start = [], history = [], show = false;
+
+const nb = i => { const r = Math.floor(i / N), c = i % N, out = [i];
+  if (r > 0) out.push(i - N); if (r < N - 1) out.push(i + N); if (c > 0) out.push(i - 1); if (c < N - 1) out.push(i + 1); return out; };
+const press = (g, i) => nb(i).forEach(j => g[j] ^= 1);
+
+// Solve A·x = b over GF(2). Returns the minimum-press solution, or null if unsolvable.
+function solve(b) {
+  const M = N * N, rows = [];
+  for (let i = 0; i < M; i++) { const row = new Array(M + 1).fill(0); nb(i).forEach(j => row[j] = 1); row[M] = b[i]; rows.push(row); }
+  const pivCol = []; let r = 0;
+  for (let c = 0; c < M && r < M; c++) {
+    let p = r; while (p < M && !rows[p][c]) p++;
+    if (p === M) continue;
+    [rows[r], rows[p]] = [rows[p], rows[r]];
+    for (let i = 0; i < M; i++) if (i !== r && rows[i][c]) for (let k = c; k <= M; k++) rows[i][k] ^= rows[r][k];
+    pivCol.push(c); r++;
+  }
+  for (let i = r; i < M; i++) if (rows[i][M]) return null;
+  const free = [...Array(M).keys()].filter(c => !pivCol.includes(c));
+  let best = null;
+  for (let mask = 0; mask < (1 << free.length); mask++) {
+    const x = new Array(M).fill(0); free.forEach((c, k) => x[c] = (mask >> k) & 1);
+    pivCol.forEach((c, i) => { let v = rows[i][M]; free.forEach(f => v ^= rows[i][f] & x[f]); x[c] = v; });
+    if (!best || x.reduce((a, b) => a + b) < best.reduce((a, b) => a + b)) best = x;
+  }
+  return best;
+}
+
+function render(flash = -1) {
+  const board = $("board"); board.style.gridTemplateColumns = board.style.gridTemplateRows = `repeat(${N}, 1fr)`; board.innerHTML = "";
+  const sol = solve(lights), need = sol ? sol.reduce((a, b) => a + b) : 0;
+  lights.forEach((on, i) => {
+    const el = document.createElement("div");
+    el.className = "cell" + (on ? " on" : "") + (show && sol && sol[i] ? " press" : "") + (i === flash ? " flash" : "");
+    el.setAttribute("aria-label", `Light ${Math.floor(i / N) + 1},${i % N + 1} ${on ? "on" : "off"}`);
+    el.onclick = () => { press(lights, i); history.push(i); render(); };
+    board.appendChild(el);
+  });
+  const lit = lights.filter(Boolean).length;
+  $("count").textContent = `Presses: ${history.length} · Lights on: ${lit}`;
+  $("undo").disabled = !history.length;
+  const msg = $("msg"); msg.className = ""; $("status").textContent = "";
+  if (!lit) { msg.className = "win"; $("status").textContent = "🏆 Solved";
+    msg.textContent = `All lights are off! You used ${history.length} presses; the best possible was ${best}.`; }
+  else msg.textContent = `${need} more press${need === 1 ? "" : "es"} needed at best from here.` + (show ? " Press the ringed lights." : "");
+}
+
+let best = 0;
+function newPuzzle() {
+  N = +$("n").value; lights = new Array(N * N).fill(0);
+  do { for (let i = 0; i < N * N; i++) if (Math.random() < .5) press(lights, i); } while (!lights.some(Boolean));
+  start = lights.slice(); history = []; show = false; best = solve(lights).reduce((a, b) => a + b); render();
+}
+$("new").onclick = newPuzzle;
+$("reset").onclick = () => { lights = start.slice(); history = []; render(); };
+$("undo").onclick = () => { press(lights, history.pop()); render(); };
+$("show").onclick = () => { show = !show; $("show").textContent = show ? "Hide solution" : "Show solution"; render(); };
+$("hint").onclick = () => { const sol = solve(lights); const i = sol.indexOf(1); render(i);
+  $("msg").innerHTML = `<strong>Hint:</strong> press the light in row ${Math.floor(i / N) + 1}, column ${i % N + 1} (outlined).`; };
+newPuzzle();
+</script>
+</body>
+</html>
